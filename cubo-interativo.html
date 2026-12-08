@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Cubo Interativo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+html,body{margin:0;height:100%;background:#0b0b14;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px;background:#0b0b14}
+button{background:#8b5cf6;color:#fff;border:0;border-radius:14px;padding:16px 28px;font-size:18px}
+#msg{opacity:.85;max-width:330px;line-height:1.4}
+.top{position:fixed;top:12px;display:none;padding:10px 14px;font-size:14px;background:rgba(0,0,0,.55)}
+#flip{right:12px}#add{left:12px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="add" class="top">+ Cubo</button>
+<button id="flip" class="top">Virar câmera</button>
+<div id="ui">
+  <h2>🧊 Cubo Interativo</h2>
+  <div id="msg">Junte o dedão e o indicador (pinça) em cima do cubo para pegar. Mova a mão para arrastar e girar. Com as <b>duas mãos</b> em pinça, afaste para aumentar e gire para rodar.</div>
+  <button id="go">Ativar câmera</button>
+</div>
+<script type="module">
+import {HandLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const c=document.getElementById('c'),x=c.getContext('2d'),msg=document.getElementById('msg');
+const v=document.createElement('video');v.playsInline=true;v.muted=true;
+const dpr=1;
+let hl=null,stream=null,facing='user',last=-1,fr=0,hands=[],sparks=[],cubes=[];
+const hs=[{},{}];
+
+function size(){c.width=innerWidth*dpr;c.height=innerHeight*dpr}
+addEventListener('resize',size);size();
+
+async function load(){
+  const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  const opts=d=>({baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:d},runningMode:"VIDEO",numHands:2});
+  try{hl=await HandLandmarker.createFromOptions(fs,opts("GPU"))}
+  catch(e){hl=await HandLandmarker.createFromOptions(fs,opts("CPU"))}
+}
+
+function newCube(){
+  const m=Math.min(c.width,c.height),R=Math.random;
+  cubes.push({x:c.width*(.3+R()*.4),y:c.height*(.3+R()*.4),vx:0,vy:0,s:m*.3,
+    a:.5,b:.7,c:0,va:.01,vb:.015,h:185+R()*130,life:1,held:0});
+}
+
+async function start(){
+  msg.textContent='Carregando...';
+  try{
+    if(!hl)await load();
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}},audio:false});
+    v.srcObject=stream;await v.play();
+    document.getElementById('ui').style.display='none';
+    document.querySelectorAll('.top').forEach(b=>b.style.display='block');
+    if(!cubes.length)newCube();
+  }catch(e){
+    msg.textContent='Erro: '+(e.name||e.message)+'. Confira se o site é https e se a câmera está permitida.';
+  }
+}
+document.getElementById('go').onclick=start;
+document.getElementById('add').onclick=()=>{if(cubes.length<6)newCube()};
+document.getElementById('flip').onclick=()=>{facing=facing==='user'?'environment':'user';start()};
+
+function mapper(){
+  const cw=c.width,ch=c.height,vw=v.videoWidth,vh=v.videoHeight;
+  const k=Math.max(cw/vw,ch/vh),dw=vw*k,dh=vh*k,ox=(cw-dw)/2,oy=(ch-dh)/2;
+  return p=>{const px=ox+p.x*dw;return {x:facing==='user'?cw-px:px,y:oy+p.y*dh}};
+}
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+function drawVideo(){
+  const cw=c.width,ch=c.height,vw=v.videoWidth,vh=v.videoHeight;
+  if(!vw)return;
+  const k=Math.max(cw/vw,ch/vh),dw=vw*k,dh=vh*k;
+  x.save();
+  if(facing==='user'){x.translate(cw,0);x.scale(-1,1)}
+  x.drawImage(v,(cw-dw)/2,(ch-dh)/2,dw,dh);
+  x.restore();
+}
+
+function spark(p,h){
+  const R=Math.random;
+  sparks.push({x:p.x,y:p.y,vx:(R()-.5)*7,vy:(R()-.5)*7-2,s:8+R()*12,a:R()*6,b:R()*6,c:R()*6,
+    va:(R()-.5)*.3,vb:(R()-.5)*.3,h:h+(R()-.5)*50,life:1,held:0});
+}
+
+const V=[[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]];
+const F=[[0,1,2,3,0,0,-1],[4,7,6,5,0,0,1],[0,4,5,1,0,-1,0],[3,2,6,7,0,1,0],[0,3,7,4,-1,0,0],[1,5,6,2,1,0,0]];
+function drawCube(b){
+  const ca=Math.cos(b.a),sa=Math.sin(b.a),cb=Math.cos(b.b),sb=Math.sin(b.b),cc=Math.cos(b.c),sc=Math.sin(b.c);
+  const rot=(X,Y,Z)=>{
+    const y1=Y*ca-Z*sa,z1=Y*sa+Z*ca;
+    const x2=X*cb+z1*sb,z2=-X*sb+z1*cb;
+    return [x2*cc-y1*sc,x2*sc+y1*cc,z2];
+  };
+  const h=b.s/2,P=V.map(v=>{const r=rot(v[0],v[1],v[2]);return [b.x+r[0]*h,b.y+r[1]*h]});
+  x.globalAlpha=b.life;
+  for(const f of F){
+    const n=rot(f[4],f[5],f[6]);
+    if(n[2]>=0)continue;
+    const l=Math.max(0,n[0]*.4-n[1]*.5-n[2]*.75);
+    x.beginPath();
+    x.moveTo(P[f[0]][0],P[f[0]][1]);
+    for(let k=1;k<4;k++)x.lineTo(P[f[k]][0],P[f[k]][1]);
+    x.closePath();
+    x.fillStyle=`hsl(${b.h},85%,${28+48*l}%)`;x.fill();
+    x.strokeStyle=b.held?'#fff':`hsla(${b.h},100%,88%,.7)`;x.lineWidth=b.held?3:1.2;x.stroke();
+  }
+  x.globalAlpha=1;
+}
+
+function release(st){
+  const q=st.hold;st.hold=null;
+  if(q&&!hs.some(o=>o.hold===q)){q.vx=(st.vel?st.vel.x:0)*.5;q.vy=(st.vel?st.vel.y:0)*.5}
+}
+
+function handUpdate(){
+  const m=mapper();
+  for(let i=0;i<2;i++){
+    const lm=hands[i],st=hs[i];
+    if(!lm){if(st.hold)release(st);st.pinch=false;st.on=false;st.has=false;continue}
+    const pts=lm.map(m),sz=dist(pts[0],pts[9])||1,d=dist(pts[4],pts[8])/sz;
+    const p={x:(pts[4].x+pts[8].x)/2,y:(pts[4].y+pts[8].y)/2};
+    const was=!!st.pinch;
+    st.pinch=was?d<.6:d<.38;
+    st.vel=st.has?{x:p.x-st.p.x,y:p.y-st.p.y}:{x:0,y:0};
+    st.p=p;st.has=true;st.on=true;
+    if(st.pinch&&!was){
+      let best=null,bd=1e9;
+      for(const q of cubes){const dd=dist(p,q);if(dd<q.s*.9&&dd<bd){bd=dd;best=q}}
+      if(best){st.hold=best;for(let n=0;n<12;n++)spark(p,best.h)}
+    }
+    if(!st.pinch&&st.hold)release(st);
+  }
+}
+
+function updateCubes(fresh){
+  const cw=c.width,ch=c.height,m=Math.min(cw,ch);
+  for(const q of cubes){
+    const hd=hs.filter(st=>st.hold===q&&st.pinch&&st.on);
+    q.held=hd.length;
+    if(hd.length===2){
+      const p1=hd[0].p,p2=hd[1].p;
+      q.x+=((p1.x+p2.x)/2-q.x)*.5;q.y+=((p1.y+p2.y)/2-q.y)*.5;
+      const t=Math.max(m*.1,Math.min(m*1.1,dist(p1,p2)));
+      q.s+=(t-q.s)*.3;
+      let d=Math.atan2(p2.y-p1.y,p2.x-p1.x)-q.c;
+      d=Math.atan2(Math.sin(d),Math.cos(d));q.c+=d*.3;
+      q.vx=q.vy=0;
+    }else if(hd.length===1){
+      const st=hd[0];
+      q.x+=(st.p.x-q.x)*.5;q.y+=(st.p.y-q.y)*.5;
+      if(fresh){q.a+=st.vel.y*.012;q.b+=st.vel.x*.012}
+      q.vx=q.vy=0;
+      if(Math.random()<.5)spark(st.p,q.h);
+    }else{
+      q.x+=q.vx;q.y+=q.vy;q.vx*=.985;q.vy*=.985;q.a+=q.va;q.b+=q.vb;
+      const r=q.s*.5;
+      if(q.x<r){q.x=r;q.vx=Math.abs(q.vx)}
+      if(q.x>cw-r){q.x=cw-r;q.vx=-Math.abs(q.vx)}
+      if(q.y<r){q.y=r;q.vy=Math.abs(q.vy)}
+      if(q.y>ch-r){q.y=ch-r;q.vy=-Math.abs(q.vy)}
+    }
+  }
+}
+
+function step(){
+  x.clearRect(0,0,c.width,c.height);
+  drawVideo();
+  let fresh=false;
+  if(hl&&v.videoWidth&&v.currentTime!==last&&(++fr%2===0)){
+    last=v.currentTime;
+    hands=hl.detectForVideo(v,performance.now()).landmarks||[];
+    fresh=true;
+  }
+  if(v.videoWidth){
+    if(fresh)handUpdate();
+    updateCubes(fresh);
+  }
+  for(const b of sparks){b.vy+=.14;b.x+=b.vx;b.y+=b.vy;b.a+=b.va;b.b+=b.vb;b.life-=.03}
+  sparks=sparks.filter(b=>b.life>0);
+  if(sparks.length>80)sparks.splice(0,sparks.length-80);
+  for(const b of sparks)drawCube(b);
+  for(const q of cubes)drawCube(q);
+  for(const st of hs){
+    if(!st.on)continue;
+    x.beginPath();x.arc(st.p.x,st.p.y,st.pinch?12:9,0,6.28);
+    x.lineWidth=3;x.strokeStyle='#fff';x.stroke();
+    if(st.pinch){x.fillStyle='rgba(255,255,255,.5)';x.fill()}
+  }
+  requestAnimationFrame(step);
+}
+step();
+</script>
+</body>
+</html>
