@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Mãos Mágicas</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+html,body{margin:0;height:100%;background:#0b0b14;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px;background:#0b0b14}
+button{background:#8b5cf6;color:#fff;border:0;border-radius:14px;padding:16px 28px;font-size:18px}
+#msg{opacity:.8;max-width:320px}
+#flip{position:fixed;right:12px;top:12px;display:none;padding:10px 14px;font-size:14px;background:rgba(0,0,0,.5)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<button id="flip">Virar câmera</button>
+<div id="ui">
+  <h2>✨ Mãos Mágicas</h2>
+  <div id="msg">Abra a mão na frente da câmera: os blocos saem dos dedos. Feche e abra de novo para uma explosão!</div>
+  <button id="go">Ativar câmera</button>
+</div>
+<script type="module">
+import {HandLandmarker,FilesetResolver} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const c=document.getElementById('c'),x=c.getContext('2d'),msg=document.getElementById('msg');
+const v=document.createElement('video');v.playsInline=true;v.muted=true;
+const dpr=1;
+let fr=0,hl=null,stream=null,facing='user',blocks=[],last=-1,hands=[],prev=[];
+
+function size(){c.width=innerWidth*dpr;c.height=innerHeight*dpr}
+addEventListener('resize',size);size();
+
+async function load(){
+  const fs=await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  const opts=d=>({baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",delegate:d},runningMode:"VIDEO",numHands:1});
+  try{hl=await HandLandmarker.createFromOptions(fs,opts("GPU"))}
+  catch(e){hl=await HandLandmarker.createFromOptions(fs,opts("CPU"))}
+}
+
+async function start(){
+  msg.textContent='Carregando...';
+  try{
+    if(!hl)await load();
+    if(stream)stream.getTracks().forEach(t=>t.stop());
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:640},height:{ideal:480},frameRate:{ideal:30}},audio:false});
+    v.srcObject=stream;await v.play();
+    document.getElementById('ui').style.display='none';
+    document.getElementById('flip').style.display='block';
+  }catch(e){
+    msg.textContent='Erro: '+(e.name||e.message)+'. Confira se o site é https e se a câmera está permitida.';
+  }
+}
+document.getElementById('go').onclick=start;
+document.getElementById('flip').onclick=()=>{facing=facing==='user'?'environment':'user';start()};
+
+// converte coordenada do vídeo (0..1) para pixel do canvas (cover + espelho)
+function mapper(){
+  const cw=c.width,ch=c.height,vw=v.videoWidth,vh=v.videoHeight;
+  const k=Math.max(cw/vw,ch/vh),dw=vw*k,dh=vh*k,ox=(cw-dw)/2,oy=(ch-dh)/2;
+  return p=>{let px=ox+p.x*dw;return {x:facing==='user'?cw-px:px,y:oy+p.y*dh}};
+}
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+
+function drawVideo(){
+  const cw=c.width,ch=c.height,vw=v.videoWidth,vh=v.videoHeight;
+  if(!vw)return;
+  const k=Math.max(cw/vw,ch/vh),dw=vw*k,dh=vh*k;
+  x.save();
+  if(facing==='user'){x.translate(cw,0);x.scale(-1,1)}
+  x.drawImage(v,(cw-dw)/2,(ch-dh)/2,dw,dh);
+  x.restore();
+}
+
+function spawn(p,s,vx,vy,h){
+  blocks.push({x:p.x,y:p.y,vx:vx+(Math.random()-.5)*5*dpr,vy:vy+(Math.random()-.5)*5*dpr-2*dpr,
+    s:s,r:Math.random()*6,vr:(Math.random()-.5)*.25,h:h+Math.random()*60,life:1});
+}
+
+function step(){
+  x.clearRect(0,0,c.width,c.height);
+  drawVideo();
+  if(hl&&v.videoWidth&&v.currentTime!==last&&(++fr%2===0)){
+    last=v.currentTime;
+    hands=hl.detectForVideo(v,performance.now()).landmarks||[];
+  }
+  if(v.videoWidth){
+    const m=mapper();
+    hands.forEach((lm,i)=>{
+      const pts=lm.map(m),wr=pts[0],palm=pts[9],sz=dist(wr,palm)||1;
+      const tips=[4,8,12,16,20].map(j=>pts[j]);
+      const open=tips.reduce((a,t)=>a+dist(t,wr),0)/5/sz>1.9;
+      const pr=prev[i]||{open:false,px:palm.x,py:palm.y};
+      const vx=(palm.x-pr.px)*.35,vy=(palm.y-pr.py)*.35;
+      const hue=i?300:190;
+      if(open){
+        tips.forEach(t=>spawn(t,sz*(.1+Math.random()*.18),vx,vy,hue));
+        if(!pr.open)for(let n=0;n<25;n++){
+          const a=Math.random()*6.28,f=(4+Math.random()*9)*dpr;
+          spawn(palm,sz*(.1+Math.random()*.25),Math.cos(a)*f,Math.sin(a)*f,hue);
+        }
+      }
+      prev[i]={open,px:palm.x,py:palm.y};
+      x.fillStyle=open?'#fff':'rgba(255,255,255,.5)';
+      tips.forEach(t=>{x.beginPath();x.arc(t.x,t.y,5*dpr,0,6.28);x.fill()});
+    });
+    if(!hands.length)prev=[];
+  }
+  if(blocks.length>220)blocks.splice(0,blocks.length-220);
+  x.globalCompositeOperation='lighter';
+  for(const b of blocks){b.vy+=.14*dpr;b.x+=b.vx;b.y+=b.vy;b.r+=b.vr;b.life-=.016}
+  blocks=blocks.filter(b=>b.life>0);
+  for(const b of blocks){
+    x.save();x.translate(b.x,b.y);x.rotate(b.r);x.globalAlpha=b.life;
+    x.fillStyle=`hsl(${b.h},90%,55%)`;x.fillRect(-b.s/2,-b.s/2,b.s,b.s);
+    x.fillStyle=`hsl(${b.h},100%,80%)`;x.fillRect(-b.s/2,-b.s/2,b.s,b.s*.25);
+    x.restore();
+  }
+  x.globalCompositeOperation='source-over';x.globalAlpha=1;
+  requestAnimationFrame(step);
+}
+step();
+</script>
+</body>
+</html>
